@@ -1,6 +1,6 @@
-# NegPiP for Krea 2, MOSS-Image and MiniMax H3
+# NegPiP for Krea 2, MOSS-Image, MiniMax H3 and Ideogram 4
 
-A **Forge Neo** extension that lets you put negative prompting *inside* your prompt, for **Krea 2**, **MOSS-Image** and **MiniMax H3** (MiniMax-H3-Image, P-H3-Image).
+A **Forge Neo** extension that lets you put negative prompting *inside* your prompt, for **Krea 2**, **MOSS-Image**, **MiniMax H3** (MiniMax-H3-Image, P-H3-Image) and **Ideogram 4** (Ideogram 4, Ideogram 4.6 dev).
 
 Give a word a negative weight and the model subtracts it instead of emphasising it:
 
@@ -16,7 +16,7 @@ It works in either field:
 - `(aqua hair:-1.0)` in the **negative** prompt *enforces* it instead — a double negative
 
 > [!NOTE]
-> **Krea 2, MOSS-Image and MiniMax H3 only.** For SD1, SDXL and Anima use [sd-forge-negpip](https://github.com/Haoming02/sd-forge-negpip). The two can be installed side by side; each stands down for models it does not handle. MOSS-Image works on Forge Neo's own support (since 2026-10-21) and on the older [moss-image-forge-neo](https://github.com/eduardoabreu81/moss-image-forge-neo) extension (0.1.x) alike; whichever loaded the model is detected. See [MOSS-Image](#moss-image) for what differs there. MiniMax H3 comes through the [pruna-P-H3-Image-forge-neo](https://github.com/aoleg/pruna-P-H3-Image-forge-neo) extension, with either text encoder it accepts; see [MiniMax H3](#minimax-h3).
+> **Krea 2, MOSS-Image, MiniMax H3 and Ideogram 4 only.** For SD1, SDXL and Anima use [sd-forge-negpip](https://github.com/Haoming02/sd-forge-negpip). The two can be installed side by side; each stands down for models it does not handle. MOSS-Image works on Forge Neo's own support (since 2026-10-21) and on the older [moss-image-forge-neo](https://github.com/eduardoabreu81/moss-image-forge-neo) extension (0.1.x) alike; whichever loaded the model is detected. See [MOSS-Image](#moss-image) for what differs there. MiniMax H3 comes through the [pruna-P-H3-Image-forge-neo](https://github.com/aoleg/pruna-P-H3-Image-forge-neo) extension, with either text encoder it accepts; see [MiniMax H3](#minimax-h3). Ideogram 4 and Ideogram 4.6 dev come through the [forge-neo-ideogram](https://github.com/aoleg/forge-neo-ideogram) extension; see [Ideogram 4](#ideogram-4).
 
 ## Install
 
@@ -40,7 +40,7 @@ The panel used to be titled *NegPiP (Krea 2)*. The title is also the key your `u
 
 ## Quick start
 
-1. Load a Krea 2, MOSS-Image or MiniMax H3 checkpoint.
+1. Load a Krea 2, MOSS-Image, MiniMax H3 or Ideogram 4 checkpoint.
 2. Open the **NegPiP (Krea 2 / MOSS-Image)** panel and tick it on.
 3. Put a negative weight in either prompt field and generate.
 
@@ -50,7 +50,7 @@ The console confirms it took effect, with the number of words affected:
 NegPiP Enable (Positive: 3)
 ```
 
-Nothing happens unless a prompt contains a weight, so it is safe to leave switched on all the time. On current Forge Neo you want it on for any weighted prompt on either model: since 2026-09-30 Forge reads `(word:1.2)` on Krea 2 as literal text, brackets included, MOSS-Image has always done the same, and this extension is what turns it back into a weight.
+Nothing happens unless a prompt contains a weight, so it is safe to leave switched on all the time. On current Forge Neo you want it on for any weighted prompt on any of these models: since 2026-09-30 Forge reads `(word:1.2)` on Krea 2 as literal text, brackets included, MOSS-Image, MiniMax H3 and Ideogram 4 have always done the same, and this extension is what turns it back into a weight.
 
 ## What it looks like
 
@@ -195,8 +195,8 @@ If the tokenizer cannot say where each fragment landed, the extension tokenises 
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| Also act inside the text refiners | off | Applies the effect one stage earlier, before the image has read the text at all: Krea 2's text-fusion refiners, the two text blocks of MOSS-Image and MiniMax H3. Noticeably stronger and harder to steer — reach for it when a stubborn concept survives everything else. |
-| First block / Last block | `0` / `49` | Which part of the model is affected, out of 28 stages on Krea 2, 42 on MOSS-Image and 50 on MiniMax H3; the range is clamped to the loaded model, so the default covers all of each. Narrowing the range weakens the effect and changes its character: as a rule of thumb the early stages shape composition and layout, the later ones texture and detail. Restricting to late blocks can remove a *look* while leaving the arrangement of the image alone. |
+| Also act inside the text refiners | off | Applies the effect one stage earlier, before the image has read the text at all: Krea 2's text-fusion refiners, the two text blocks of MOSS-Image and MiniMax H3; Ideogram 4 has none, and there the option does nothing. Noticeably stronger and harder to steer — reach for it when a stubborn concept survives everything else. |
+| First block / Last block | `0` / `49` | Which part of the model is affected, out of 28 stages on Krea 2, 42 on MOSS-Image, 50 on MiniMax H3 and 34 on Ideogram 4; the range is clamped to the loaded model, so the default covers all of each. Narrowing the range weakens the effect and changes its character: as a rule of thumb the early stages shape composition and layout, the later ones texture and detail. Restricting to late blocks can remove a *look* while leaving the arrangement of the image alone. |
 | Block stride | `1` | Apply in every Nth stage instead of all of them. Another way to soften the effect while keeping it spread across the whole model. |
 
 All settings are saved into the image's generation parameters and paste back from them. They are written as `NegPiP ...` entries; images made while Krea 2 was the only model carry `Krea2 NegPiP ...` entries, which paste back the same way.
@@ -254,12 +254,37 @@ a cute cat sitting on a sofa in a living room, red theme, (blue theme:2.0)
 
 against `red theme, blue theme`. Run each once with the 32B text encoder and once with P-H3-Image's, if you have both: the console prints the same `NegPiP Enable` counts for either.
 
+## Ideogram 4
+
+Ideogram 4 and Ideogram 4.6 dev reach Forge Neo through the [forge-neo-ideogram](https://github.com/aoleg/forge-neo-ideogram) extension. That extension passes the prompt to the text encoder verbatim, so without this one `(blue theme:2.0)` is read as text. With this extension on, the same panel and the same settings apply, and a negative weight flips the word's contribution inside each of the 34 blocks.
+
+This matters most on **Ideogram 4.6 dev**. It is a distilled model that runs at CFG 1, and at CFG 1 Forge skips the negative prompt altogether, so the negative prompt field does nothing. A negative weight in the positive prompt is the only negative prompting the model has.
+
+A few things are different, all of them following the model:
+
+- **The whole chat template is in the conditioning**, as on MOSS-Image, and the text sits at the *start* of the model's joint sequence. The weights cover exactly the words you wrote.
+- **Structured captions pass through untouched.** A prompt that is one of Ideogram's JSON captions is data, not a prompt with weights in it, and a caption alone never switches the extension on. Text *after* the caption is an ordinary prompt, and a weight in it works. A weight inside the caption does not. The same goes for a prompt you wrote as a raw chat turn (`<|im_start|>user ...`).
+- **One pass, always**, as on MOSS-Image. **Encode the prompt in one pass** has nothing to switch off.
+- **Ordinary emphasis is ComfyUI's**, as on MOSS-Image: a weight this extension does not claim moves the word's encoding towards an empty encoding.
+- **No text refiners.** Ideogram 4 has none, so **Also act inside the text refiners** does nothing.
+- **Reference images work.** Unlike Krea 2 and MOSS-Image, edits on Ideogram 4.6 dev keep their weights, because the reference images never go through the text encoder. Keep in mind that a negative weight removes what the *prompt* brings: it will not remove something that is in the picture you are editing.
+- **The fused INT8 kernels are covered.** With an INT8 ConvRot checkpoint, the extension's fused kernels compute the attention's inputs without going through the layer NegPiP watches on the other models. The flip is applied to them directly. A negative weight gives the same picture with fused kernels on or off, apart from the kernels' own rounding.
+- **Magic Prompt** rewrites the prompt before it is encoded. Weights in a prompt you send through it may not survive the rewrite.
+
+Tested on Ideogram 4.6 dev (`ideogram_4.6_int8_convrot`), 1024×1024, 12 steps, CFG 1, Ideogram 4.6 schedule, seed 42, *Emphasis* `No norm`, with the default settings:
+
+- `a cute cat sitting on a sofa in a living room, (a red apple:-1.0) on the table` removes the apple, and the table it sat on, from the picture the unweighted prompt makes. The rest of the room stays.
+- `(pillows:-1.0)` on the cat prompt takes the cushion off the sofa. With this extension off, the same prompt *adds* pillows: the model reads the word, brackets and all.
+- `red theme, (blue theme:2.0)` turns the walls and the rug blue on the value lever, where `red theme, blue theme` leaves blue to the cushions. **Handle emphasis in attention** at gain `1.0` goes further and also pushes the picture towards an illustration, so it is the stronger and less predictable lever here, as on Krea 2. `(blue theme:0.5)` takes the blue out.
+
+No Ideogram 4 (base model) images have been made with this extension yet.
+
 ## If nothing seems to happen
 
 - **Check the console.** No `NegPiP Enable` line means it never engaged.
 - **Is the weight between `0` and `1`?** With **Handle de-emphasis too** off, `(word:0.7)` gets ordinary de-emphasis, which Krea 2 normalises away, and prints no `NegPiP Enable` line. The same goes for `(word:1.5)` if both **Amplify emphasis in values** and **Handle emphasis in attention** have been switched off.
 - **Check Settings → *Emphasis*.** If it is set to `None`, Forge treats `(word:-1.0)` as literal text and there is no weight to act on. The extension logs a warning and stands down.
-- **Is the checkpoint Krea 2, MOSS-Image or MiniMax H3?** It deliberately does nothing on other models.
+- **Is the checkpoint Krea 2, MOSS-Image, MiniMax H3 or Ideogram 4?** It deliberately does nothing on other models.
 - **On MiniMax H3, is it an edit, or is Blank reference on?** Prompts encoded after pictures are left to the H3 extension, weights read as text, with one console warning. See [MiniMax H3](#minimax-h3).
 - **On MOSS-Image, is the prompt a layout?** A JSON layout is passed through as data, weights and all; only text after it, such as the JSON Builder's **Extra** field, is read for weights. See [MOSS-Image](#moss-image). And look for a `NegPiP stands down on MOSS-Image:` line, which names the part of the engine or DiT that did not look the way this extension expects.
 
@@ -276,7 +301,7 @@ If you are reading this because an *old* image looked better, check its generati
 
 - **Hires. fix is covered.** Weights in the hires prompt count too, and the effect applies across both passes.
 - **Re-encoding.** Switching the extension on, off, or changing any of its settings makes the next image re-encode its prompt. Repeat batches at unchanged settings are unaffected.
-- **Ordinary weights.** Since 2026-09-30 Forge Neo ignores prompt weights on Krea 2 and gives the brackets to the model as text; MOSS-Image and MiniMax H3 always did. While the extension is on, any weight in either prompt engages it, and a weight it does not take (for example `(word:0.8)` with **Handle de-emphasis too** off) gets the emphasis Forge used to apply on Krea 2, as set in Settings → *Emphasis*, and ComfyUI's weighting on MOSS-Image and MiniMax H3. Such a batch only re-encodes the prompt; the model itself is not hooked, so the DiT settings (*Reference the prompt mean*, the refiners and the block range) do nothing there. With the extension off, the brackets are read as text.
+- **Ordinary weights.** Since 2026-09-30 Forge Neo ignores prompt weights on Krea 2 and gives the brackets to the model as text; MOSS-Image, MiniMax H3 and Ideogram 4 always did. While the extension is on, any weight in either prompt engages it, and a weight it does not take (for example `(word:0.8)` with **Handle de-emphasis too** off) gets the emphasis Forge used to apply on Krea 2, as set in Settings → *Emphasis*, and ComfyUI's weighting on MOSS-Image, MiniMax H3 and Ideogram 4. Such a batch only re-encodes the prompt; the model itself is not hooked, so the DiT settings (*Reference the prompt mean*, the refiners and the block range) do nothing there. With the extension off, the brackets are read as text.
 - **Nothing is modified in Forge itself.** Every change is undone when the extension stands down.
 
 ## How it works

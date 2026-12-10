@@ -18,11 +18,11 @@ already run:
   keys lose the share the flagged one gains.  It saturates as that share approaches one,
   and it needs an attention backend that accepts an additive mask.
 
-Both models this extension handles are single-stream: the text tokens and the image
+Every model this extension handles is single-stream: the text tokens and the image
 patches share one self-attention sequence, so there is no cross-attention module to hook
 and the flip goes on the value projection of the blocks themselves, over the text
-positions of the joint sequence — the leading `txtlen` on Krea 2, the trailing `txtlen`
-on MOSS-Image.  Each model's text refiner blocks are the same kind of attention one stage
+positions of the joint sequence — the leading `txtlen` on Krea 2, MiniMax H3 and
+Ideogram 4, the trailing `txtlen` on MOSS-Image.  Each model's text refiner blocks are the same kind of attention one stage
 earlier, over the text alone; flipping there as well is optional and stronger.
 
 Two levels of hook, so none of either model's attention math is duplicated here:
@@ -271,6 +271,34 @@ def _restore_forward(obj: Any, original: Any):
         obj.forward = original
 
 
+def scale_values(site: AttentionSite, out: Any, text_first: bool):
+    """Scale the flagged rows of a projection output parked for `site`, in place.
+
+    `out` is what the site's value linear returns, `(B, L, C)` or `(S, C)`, q and k
+    included where the projection is fused (`site.value_slice` names the value columns).
+    Nothing happens unless the site's module has rows parked for the call in flight
+    (`active`).  The forward hook below calls this on the linear's output; an adapter
+    whose model can compute that output without calling the linear's `forward` — Ideogram
+    4's fused INT8 path hands the attention a ready `qkv` — calls it on that tensor itself.
+    """
+    module, columns = site.module, site.value_slice
+
+    mask = getattr(module, ACTIVE_ATTR, None)
+    if mask is None or not torch.is_tensor(out):
+        return
+
+    reference = getattr(module, REFERENCE_ATTR, 0.0)
+
+    #   a view: the values are scaled where they lie, and q and k are not touched
+    values = out if columns is None else out[..., columns]
+    if values.ndim == 2:
+        #   (S, C) with no batch axis — MiniMax H3 runs its DiT one sample at a time;
+        #   `unsqueeze` is a view too, so the write still lands in `out`
+        values = values.unsqueeze(0)
+
+    _apply_value_flip(values, mask, reference, text_first)
+
+
 def _hook_value(adapter: ModelAdapter, site: AttentionSite, remove: bool):
     """A forward hook on the value linear that scales the flagged rows of its output.
 
@@ -295,23 +323,10 @@ def _hook_value(adapter: ModelAdapter, site: AttentionSite, remove: bool):
     if getattr(value, VALUE_HOOK, None) is not None:
         return
 
-    module, columns, text_first = site.module, site.value_slice, adapter.text_first
+    text_first = adapter.text_first
 
     def negpip_value(_linear, _inputs, out):
-        mask = getattr(module, ACTIVE_ATTR, None)
-        if mask is None or not torch.is_tensor(out):
-            return
-
-        reference = getattr(module, REFERENCE_ATTR, 0.0)
-
-        #   a view: the values are scaled where they lie, and q and k are not touched
-        values = out if columns is None else out[..., columns]
-        if values.ndim == 2:
-            #   (S, C) with no batch axis — MiniMax H3 runs its DiT one sample at a time;
-            #   `unsqueeze` is a view too, so the write still lands in `out`
-            values = values.unsqueeze(0)
-
-        _apply_value_flip(values, mask, reference, text_first)
+        scale_values(site, out, text_first)
 
     setattr(value, VALUE_HOOK, value.register_forward_hook(negpip_value))
 
@@ -351,7 +366,7 @@ def _hook_attention(adapter: ModelAdapter, site: AttentionSite, mean_reference: 
     module.forward = negpip_forward
 
 
-def _hook_dit(dit: Any, remove: bool):
+def _hook_dit(dit: Any, remove: bool, adapter: ModelAdapter | None = None):
     if remove:
         original = getattr(dit, ORIGINAL_FORWARD, None)
         if original is not None:
@@ -374,10 +389,13 @@ def _hook_dit(dit: Any, remove: bool):
         #   a row indexed 1:1 with the conditioning's token axis arrives batched like it:
         #   (batch, seq, 1, 1) behind Krea 2's (batch, seq, taps, dim), (batch, seq, 1)
         #   behind MOSS-Image's (batch, seq, dim)
+        #   the adapter may cut the rows where its DiT cuts the context for this call
         if torch.is_tensor(mask):
-            options[NEGPIP_OPTION_KEY] = mask.reshape(mask.shape[0], -1, 1)
+            mask = mask.reshape(mask.shape[0], -1, 1)
+            options[NEGPIP_OPTION_KEY] = mask if adapter is None else adapter.rows_for_call(dit, context, kwargs, mask)
         if torch.is_tensor(bias):
-            options[NEGPIP_BIAS_OPTION_KEY] = bias.reshape(bias.shape[0], -1, 1)
+            bias = bias.reshape(bias.shape[0], -1, 1)
+            options[NEGPIP_BIAS_OPTION_KEY] = bias if adapter is None else adapter.rows_for_call(dit, context, kwargs, bias)
 
         #   by keyword past the required positionals: a parameter interposed before
         #   `transformer_options` would otherwise silently take our options dict and
@@ -449,7 +467,7 @@ def patch_dit(adapter: ModelAdapter, dit: Any, *, block_start: int, block_end: i
     """
     _hook_compile_conditions()
     adapter.force_pytorch_attention(dit, force_pytorch_attention)
-    _hook_dit(dit, False)
+    _hook_dit(dit, False, adapter)
     adapter.hook_model(dit, True)
 
     hooked = 0
@@ -485,4 +503,4 @@ def unpatch_dit(adapter: ModelAdapter, dit: Any):
         _hook_attention(adapter, site, remove=True)
 
 
-__all__ = ["ROLE_BLOCK", "ROLE_REFINER", "VALUE_HOOK", "CallSignature", "active", "attention_bias", "patch_dit", "selected_blocks", "unpatch_dit"]
+__all__ = ["ROLE_BLOCK", "ROLE_REFINER", "VALUE_HOOK", "CallSignature", "active", "attention_bias", "patch_dit", "scale_values", "selected_blocks", "unpatch_dit"]

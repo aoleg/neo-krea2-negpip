@@ -46,7 +46,7 @@ class AttentionSite:
     * `module` — the module whose `forward` is wrapped to park the rows for the duration
       of one call and to get the logit bias into the attention; it is whatever receives
       `transformer_options` closest to the attention.  Krea 2's `Attention`, MOSS-Image's
-      `Block` and `TextBlock`, MiniMax H3's `Attention`.
+      `Block` and `TextBlock`, MiniMax H3's and Ideogram 4's `Attention`.
     * `value` — the `nn.Linear` whose output carries the value vectors; a forward hook on
       it scales the rows the mask names.
     * `value_slice` — the output columns of `value` that *are* the values, for a fused
@@ -71,7 +71,7 @@ class ModelAdapter:
     """how the model is named in log lines"""
 
     text_first: bool = True
-    """whether the text tokens lead the joint sequence (Krea 2, MiniMax H3) or trail it (MOSS-Image)"""
+    """whether the text tokens lead the joint sequence (Krea 2, MiniMax H3, Ideogram 4) or trail it (MOSS-Image)"""
 
     split_encode: bool = True
     """whether `single_pass=False` has a meaning: Forge's old one-template-per-segment encode"""
@@ -211,6 +211,15 @@ class ModelAdapter:
         """
         raise NotImplementedError
 
+    def rows_for_call(self, dit: Any, context: Any, kwargs: dict, row: torch.Tensor) -> torch.Tensor:
+        """One `(B, T, 1)` row as it applies to this DiT call.
+
+        The rows are 1:1 with the conditioning's token axis; a DiT that drops part of the
+        context for some calls has them cut the same way here.  As they are by default;
+        Ideogram 4 drops the assistant's header when the generation has reference images.
+        """
+        return row
+
     def hook_model(self, dit: Any, enable: bool):
         """Any wrapper of the adapter's own beyond the DiT forward and the attention sites.
 
@@ -233,10 +242,11 @@ class ModelAdapter:
 def detect(model: Any) -> ModelAdapter | None:
     """The adapter for the loaded diffusion engine, or `None` for a model nobody handles."""
     from lib_krea2_negpip.h3 import H3Adapter
+    from lib_krea2_negpip.ideogram import IdeogramAdapter
     from lib_krea2_negpip.krea2 import Krea2Adapter
     from lib_krea2_negpip.moss import MossExtensionAdapter, MossNativeAdapter
 
-    for adapter in (Krea2Adapter, MossNativeAdapter, MossExtensionAdapter, H3Adapter):
+    for adapter in (Krea2Adapter, MossNativeAdapter, MossExtensionAdapter, H3Adapter, IdeogramAdapter):
         if adapter.matches(model):
             return adapter(model)
 

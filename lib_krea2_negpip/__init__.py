@@ -1,5 +1,5 @@
 """
-NegPiP for Krea 2 and MOSS-Image — shared constants.
+NegPiP for Krea 2, MOSS-Image, MiniMax H3 and Ideogram 4 — shared constants.
 
 Copyright (C) 2025 hako-mikan (NegPiP)
 Copyright (C) 2026 blue-pen5805 (ComfyUI-krea2-negpip)

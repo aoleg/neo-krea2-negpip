@@ -1,5 +1,5 @@
 """
-NegPiP for Krea 2, MOSS-Image and MiniMax H3 — a Forge Neo extension.
+NegPiP for Krea 2, MOSS-Image, MiniMax H3 and Ideogram 4 — a Forge Neo extension.
 
 Ported from blue-pen5805' ComfyUI node (https://github.com/blue-pen5805/ComfyUI-krea2-negpip),
 which is itself a Krea 2 adaptation of hako-mikan's NegPiP.
@@ -7,11 +7,12 @@ which is itself a Krea 2 adaptation of hako-mikan's NegPiP.
 The existing Forge extension (https://github.com/Haoming02/sd-forge-negpip) covers SD1,
 SDXL and Anima.  None of those paths carry over: they either append a separately-encoded
 negative fragment to the cross-attention context and negate the tail of `to_v`, or ride a
-`c_negpip_mask` through a dedicated `SelfCrossAttention` module.  Krea 2, MOSS-Image and
-MiniMax H3 have neither — all three are single-stream, so the text tokens live in the same
-self-attention sequence as the image patches, and all three put non-linear text stages
-(Krea 2's text-fusion transformer, MOSS-Image's and H3's text refiners) between the
-conditioning and the first attention.
+`c_negpip_mask` through a dedicated `SelfCrossAttention` module.  Krea 2, MOSS-Image,
+MiniMax H3 and Ideogram 4 have neither — all four are single-stream, so the text tokens
+live in the same self-attention sequence as the image patches, and all four put a
+non-linear text stage (Krea 2's text-fusion transformer, MOSS-Image's and H3's text
+refiners, Ideogram 4's RMS norm over the tapped layers) between the conditioning and the
+first attention.
 
 So the port keeps the ComfyUI node's two halves and re-plumbs the middle:
 
@@ -24,10 +25,10 @@ So the port keeps the ComfyUI node's two halves and re-plumbs the middle:
 * `lib_krea2_negpip/dit.py` — apply them inside the DiT's attention, after those text
   stages have run.
 
-Everything that differs between the two models — where the engine is, how the prompt is
+Everything that differs between the models — where the engine is, how the prompt is
 templated, where the text sits in the joint sequence, which linear carries the values,
 how a mask reaches the attention — is behind one `ModelAdapter` (`lib_krea2_negpip/
-adapters.py`), with one adapter per model (`krea2.py`, `moss.py`).
+adapters.py`), with one adapter per model (`krea2.py`, `moss.py`, `h3.py`, `ideogram.py`).
 
 Which leaves `compile_conditions`, which only knows a bare tensor or a `crossattn` +
 pooled `vector` dict; it gets taught the third shape.  See `dit.py`.
@@ -46,7 +47,7 @@ from lib_krea2_negpip.text import patch_text_encoder, unpatch_text_encoder
 from modules import scripts
 from modules.processing import logger
 
-#   Krea 2 is 28 single-stream blocks, MOSS-Image 42, MiniMax H3 50; the sliders run to the
+#   Krea 2 is 28 single-stream blocks, MOSS-Image 42, MiniMax H3 50, Ideogram 4 34; the sliders run to the
 #   largest and `selected_blocks` clamps to the loaded model's real count, so the default
 #   means "all" on each.  It was 41 before H3: an image that recorded no last block still
 #   means "all" on the two older models, since 41 and 49 both clamp to their counts
@@ -185,7 +186,7 @@ class NegPiP(scripts.Script):
                     block_start = gr.Slider(minimum=0, maximum=DEFAULT_LAST_BLOCK, value=0, step=1, label="First block")
                     block_end = gr.Slider(minimum=0, maximum=DEFAULT_LAST_BLOCK, value=DEFAULT_LAST_BLOCK, step=1, label="Last block")
 
-                block_stride = gr.Slider(minimum=1, maximum=16, value=1, step=1, label="Block stride", info="act in every Nth block of the range; the range is clamped to the model's block count, 28 on Krea 2, 42 on MOSS-Image and 50 on MiniMax H3")
+                block_stride = gr.Slider(minimum=1, maximum=16, value=1, step=1, label="Block stride", info="act in every Nth block of the range; the range is clamped to the model's block count, 28 on Krea 2, 42 on MOSS-Image, 50 on MiniMax H3 and 34 on Ideogram 4")
 
         self.infotext_fields = [
             (enable, lambda d: recorded("value strength")(d) is not None),
