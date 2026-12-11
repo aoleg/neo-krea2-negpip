@@ -36,12 +36,12 @@ No extra dependencies.
 
 Needs Forge Neo from 2026-09-30 (commit `21886f41`, which rewrote the text encoders) or later. On an older Forge Neo, update Forge, or check out commit `8e283b1` of this extension.
 
-The panel used to be titled *NegPiP (Krea 2)*. The title is also the key your `ui-config.json` stores panel defaults under, so a default you saved there (for example *Enable* on) has to be set again once.
+The panel is titled *NegPiP (DiT)*. It used to be *NegPiP (Krea 2)*, then *NegPiP (Krea 2 / MOSS-Image)*. Defaults you saved in `ui-config.json` (for example *Enable* on) are kept: they are stored under the script's file name and each control's label, not under the title. The element ids of the panel's controls follow the title, so a custom CSS or script rule that names an old id needs the new one, such as `script_txt2img_negpip_dit_enable`.
 
 ## Quick start
 
 1. Load a Krea 2, MOSS-Image, MiniMax H3 or Ideogram 4 checkpoint.
-2. Open the **NegPiP (Krea 2 / MOSS-Image)** panel and tick it on.
+2. Open the **NegPiP (DiT)** panel and tick it on.
 3. Put a negative weight in either prompt field and generate.
 
 The console confirms it took effect, with the number of words affected:

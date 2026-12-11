@@ -104,19 +104,20 @@ class NegPiP(scripts.Script):
     warned_problem: str | None = None
 
     def title(self):
-        return "NegPiP (Krea 2 / MOSS-Image)"
+        return "NegPiP (DiT)"
 
     def show(self, is_img2img):
         return scripts.AlwaysVisible
 
     def ui(self, is_img2img):
         #   a plain Accordion, not an InputAccordion: the latter's open state *is* its value, so
-        #   a `.../NegPiP (Krea 2 / MOSS-Image)/value: true` in ui-config.json — the way to have
+        #   a `.../NegPiP (DiT)/value: true` in ui-config.json — the way to have
         #   NegPiP on by default — would also force the panel open at every launch
         with gr.Accordion(label=self.title(), open=False, elem_id=self.elem_id("accordion")):
             enable = gr.Checkbox(False, label="Enable", elem_id=self.elem_id("enable"))
 
             gr.Markdown("Give a word a negative weight to suppress it: `(blurry:-1.0)` in the positive prompt, or in the negative prompt to enforce it instead.")
+            gr.Markdown("Supported models: **Krea 2**, **MOSS-Image**, **MiniMax-H3-Image** and **P-H3-Image** (MiniMax H3), **Ideogram 4** and **Ideogram 4.6 dev**. For SD1, SDXL and Anima use sd-forge-negpip.")
 
             value_strength = gr.Slider(
                 minimum=0.0,
