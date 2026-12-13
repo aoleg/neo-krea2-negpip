@@ -162,7 +162,11 @@ def hooked(session: Session, clip: Any):
     def negpip_tokenize(text, return_word_ids=False, **kwargs):
         global _warned_hand_back
 
-        if return_word_ids or kwargs or not isinstance(text, str):
+        #   `images=[]` is no image: MOSS-Image Edit's own recipe tokenises the prompt so for
+        #   the edit format whose text encoder does not see the references
+        given = {key: value for key, value in kwargs.items() if not (key == "images" and isinstance(value, (list, tuple)) and len(value) == 0)}
+
+        if return_word_ids or given or not isinstance(text, str):
             if not _warned_hand_back and isinstance(text, str) and any(w != 1.0 for _, w in segments(session.adapter, text, session.weighting.name)):
                 _warned_hand_back = True
                 logger.warning(f"NegPiP: {session.adapter.name} text with images or template options goes to ComfyUI's own tokenizer; the weights of that text are not applied")

@@ -32,6 +32,7 @@ You should have received a copy of the GNU Affero General Public License
 along with this program. If not, see <https://www.gnu.org/licenses/>.
 """
 
+import json
 import numbers
 from contextlib import contextmanager
 from functools import wraps
@@ -39,7 +40,7 @@ from typing import Any, Callable
 
 import torch
 
-from lib_krea2_negpip import ROLE_BLOCK, ROLE_REFINER
+from lib_krea2_negpip import NEGPIP_TEXT_START_KEY, ROLE_BLOCK, ROLE_REFINER
 from lib_krea2_negpip.adapters import AttentionSite, ModelAdapter
 from lib_krea2_negpip.dit import CallSignature, active, attention_bias
 from lib_krea2_negpip.host import logger
@@ -52,6 +53,15 @@ ID_NEWLINE = 198
 
 KREA2_TAP_LAYERS = 12
 KREA2_TAP_DIM = 2560
+
+#   `comfy/text_encoders/moss_image.py`, `MOSSImageTokenizer.tokenize_with_weights`: the text
+#   is stripped and formatted into this, with the think block left open
+MOSS_TEMPLATE = "<|im_start|>user\n{}<|im_end|>\n<|im_start|>assistant\n<think>\n"
+MOSS_LAYERS = 42
+MOSS_DIM = 3072
+
+#   a line that already is chat markup; ComfyUI's tokenizers template nothing around it
+IM_START = "<|im_start|>"
 
 _warned_mask = False
 
@@ -352,7 +362,194 @@ class Krea2Adapter(ReforgeAdapter):
         """Nothing to force on reForge: every ComfyUI kernel takes a masked call to PyTorch attention."""
 
 
-ADAPTERS: tuple[type[ReforgeAdapter], ...] = (Krea2Adapter,)
+def _moss_dim(dit: Any) -> int | None:
+    try:
+        return int(getattr(getattr(dit, "video_embedder", None), "out_features", None))
+    except (TypeError, ValueError):
+        return None
+
+
+def _values(dim: int) -> slice:
+    """The value third of a fused q/k/v output: `chunk(3, -1)` hands `v` the last columns."""
+    return slice(2 * dim, 3 * dim)
+
+
+class MossAdapter(ReforgeAdapter):
+    """ComfyUI's MOSS-Image: `MOSSImageTokenizer` / `MOSSImageTEModel` and `MOSSImage`.
+
+    Text: Qwen3.5-9B, last layer, `(B, seq, 4096)`, nothing stripped from the conditioning.
+    The tokenizer strips the line and formats it into `MOSS_TEMPLATE`; a line that already
+    starts with `<|im_start|>` is taken as it is.  The output is 3-D, so an unclaimed weight
+    is ComfyUI's own output lerp (`ClipTokenWeightEncoder.encode_token_weights`), passed as
+    a token weight, as Forge Neo's MOSS-Image adapter does.
+
+    A layout prompt (one JSON object, optionally followed by more text) is data: its square
+    brackets never reach the parser, and `route.py` keeps it out of the weighted route's
+    serialisation too.
+
+    DiT: the sequence is `[image (H*W), text, references]`, so the text start is `H*W` of
+    the call, not "text last".  `Block` and `TextBlock` take a `mask`, which reForge's own
+    image-strength bias may already fill (`context_attention_bias`); ours is added to it.
+    The references' keys and values (`ref_kv`) are appended inside attention, so the key
+    axis is longer than the block's sequence and the bias is padded over them with zeros.
+    """
+
+    name = "MOSS-Image"
+    family = "MOSSImage"
+    text_first = False
+    split_encode = False
+    strips = True
+    template = MOSS_TEMPLATE
+
+    def engine_problem(self) -> str | None:
+        problem = super().engine_problem()
+        if problem is not None:
+            return problem
+        if getattr(self.model.forge_objects.clip.tokenizer, "clip_name", None) is None:
+            return "the MOSS-Image tokenizer has no clip_name"
+        return None
+
+    def unescape(self, text: str) -> str:
+        """`escape_important` then `unescape_important`, as ComfyUI's `SDTokenizer` applies them."""
+        return text.replace("\\)", ")").replace("\\(", "(")
+
+    def split_verbatim(self, line: str) -> tuple[str | None, str]:
+        """`(layout, rest)`: the JSON object a layout prompt starts with, and what follows it.
+
+        Forge Neo's `MossAdapter.split_verbatim` (`lib_krea2_negpip/moss.py`) without the
+        brace restore of the MOSS-Image extension, which reForge does not have: the layout
+        is found with `raw_decode` after the unescape ComfyUI's tokenizer applies, and a line
+        that is already chat markup is the tokenizer's whole.
+        """
+        text = self.unescape(line)
+        stripped = text.strip()
+        lead = len(text) - len(text.lstrip())
+
+        if stripped.startswith(IM_START):
+            return text, ""
+        if not stripped.startswith("{"):
+            return None, text
+
+        try:
+            layout, end = json.JSONDecoder().raw_decode(stripped)
+        except ValueError:
+            return None, text
+        if not isinstance(layout, dict):
+            return None, text
+
+        rest = stripped[end:]
+        if not rest.strip():
+            return text[:lead] + stripped, ""
+
+        return text[:lead] + stripped[:end], rest
+
+    def encode_conds(self, encode: Callable, tokens: list, multipliers: list[float], weighting: Any) -> list:
+        if weighting.name in ("None", "Ignore") or all(m == 1.0 for m in multipliers):
+            return encode(self.token_dict(tokens))
+        return encode(self.token_dict(tokens, multipliers))
+
+    # ----------------------------------------------------------------- DiT side -- #
+
+    def text_start(self, x: torch.Tensor, context: torch.Tensor, kwargs: dict) -> int | None:
+        if not torch.is_tensor(x) or x.ndim != 4:
+            return None
+        return int(x.shape[-2]) * int(x.shape[-1])
+
+    def dit_problem(self, dit: Any) -> str | None:
+        layers = getattr(dit, "layers", None)
+        if layers is None:
+            return "the DiT has no layers"
+        if len(layers) != MOSS_LAYERS:
+            return f"the DiT has {len(layers)} layers, not {MOSS_LAYERS}"
+
+        dim = _moss_dim(dit)
+        if dim != MOSS_DIM:
+            return f"the DiT's width is {dim!r}, not {MOSS_DIM}"
+
+        for i, block in enumerate(layers):
+            proj = getattr(block, "proj", None)
+            if proj is None or not hasattr(proj, "keys"):
+                return f"layers[{i}] has no proj"
+            if "qkv" not in proj and "v" not in proj:
+                return f"layers[{i}].proj has neither qkv nor v"
+
+        refiners = getattr(getattr(dit, "text_embedder", None), "blocks", None)
+        if refiners is None:
+            return "the DiT has no text_embedder.blocks"
+        for i, block in enumerate(refiners):
+            if getattr(block, "qkv", None) is None:
+                return f"text_embedder.blocks[{i}] has no qkv"
+
+        return None
+
+    def block_sites(self, dit: Any) -> list[AttentionSite]:
+        dim = _moss_dim(dit) or MOSS_DIM
+        sites = []
+
+        for block in getattr(dit, "layers", []) or []:
+            proj = getattr(block, "proj", None)
+            if proj is None:
+                continue
+            if "qkv" in proj:
+                sites.append(AttentionSite(module=block, value=proj["qkv"], value_slice=_values(dim), role=ROLE_BLOCK))
+            elif "v" in proj:
+                sites.append(AttentionSite(module=block, value=proj["v"], value_slice=None, role=ROLE_BLOCK))
+
+        return sites
+
+    def refiner_sites(self, dit: Any) -> list[AttentionSite]:
+        dim = _moss_dim(dit) or MOSS_DIM
+        blocks = getattr(getattr(dit, "text_embedder", None), "blocks", []) or []
+        return [AttentionSite(module=block, value=block.qkv, value_slice=_values(dim), role=ROLE_REFINER) for block in blocks if getattr(block, "qkv", None) is not None]
+
+    def wrap_attention(self, site: AttentionSite, original: Callable) -> Callable:
+        """`Block.forward` / `TextBlock.forward` with the logit bias added to the `mask`.
+
+        The bias covers the text keys and is zero over the image and the references;
+        added to a mask that is already there (reForge's image strength), so both apply.
+        The references' precompute (`kv_out` set: the sequence holds the references only)
+        is left alone, so no row can land on a reference token.
+        """
+        sig = CallSignature(original)
+
+        @wraps(original)
+        def negpip_forward(*args, **kwargs):
+            global _warned_mask
+
+            if sig.get(args, kwargs, "kv_out") is not None:
+                return original(*args, **kwargs)
+
+            transformer_options = sig.get(args, kwargs, "transformer_options", {})
+
+            with active(site, transformer_options) as bias:
+                x = sig.get(args, kwargs, "x")
+                if bias is not None and torch.is_tensor(x):
+                    ref_kv = sig.get(args, kwargs, "ref_kv")
+                    extra = int(ref_kv.shape[2]) if torch.is_tensor(ref_kv) and ref_kv.ndim >= 3 else 0
+                    length = int(x.shape[1])
+                    start = (transformer_options or {}).get(NEGPIP_TEXT_START_KEY) if isinstance(transformer_options, dict) else None
+                    ours = attention_bias(int(x.shape[0]), length + extra, bias, False, like=x, within=length, start=start)
+
+                    if ours is not None:
+                        ours = ours.unsqueeze(1)  # (B, 1, 1, keys), the shape of the DiT's own mask
+                        mask = sig.get(args, kwargs, "mask")
+                        if mask is None:
+                            args, kwargs = sig.replace(args, kwargs, "mask", ours)
+                        elif torch.is_tensor(mask) and mask.shape[-1] == ours.shape[-1]:
+                            args, kwargs = sig.replace(args, kwargs, "mask", mask + ours.to(mask.dtype))
+                        elif not _warned_mask:
+                            _warned_mask = True
+                            logger.warning("NegPiP: MOSS-Image attention carries a mask of another shape, skipping the emphasis bias")
+
+                return original(*args, **kwargs)
+
+        return negpip_forward
+
+    def force_pytorch_attention(self, dit: Any, enable: bool):
+        """Nothing to force on reForge: every ComfyUI kernel takes a masked call to PyTorch attention."""
+
+
+ADAPTERS: tuple[type[ReforgeAdapter], ...] = (Krea2Adapter, MossAdapter)
 
 
 def detect(model: Any) -> ReforgeAdapter | None:
@@ -362,4 +559,4 @@ def detect(model: Any) -> ReforgeAdapter | None:
     return None
 
 
-__all__ = ["ADAPTERS", "Krea2Adapter", "ReforgeAdapter", "detect", "family_name", "is_krea2_dit"]
+__all__ = ["ADAPTERS", "Krea2Adapter", "MossAdapter", "ReforgeAdapter", "detect", "family_name", "is_krea2_dit"]

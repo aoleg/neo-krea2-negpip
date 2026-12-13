@@ -19,7 +19,9 @@ not run, say a process killed between the switch and the `finally`) is put back 
 `process`.
 
 Within the call the batch's `clip` is hooked (`text.py`), and the conditioning comes back
-with the rows on it.  Without NegPiP state on `p` the wrapper calls straight through.
+with the rows on it.  `prompt_route.serialize` keeps the part of a line the model reads as
+data (a MOSS-Image layout) as it stands, and `prompt_route.encode_prompt` marks the
+positive prompt for the log line; both are put back in the same `finally`.  Without NegPiP state on `p` the wrapper calls straight through.
 
 Copyright (C) 2026 aoleg (Forge Neo port)
 
@@ -129,14 +131,29 @@ def wrap_conds(original):
             finally:
                 session.phase = "Negative"
 
+        #   the weighted route writes every segment back as `(text:weight)`; the part of a
+        #   line the model reads as data (a MOSS-Image layout, whose `[...]` would come back
+        #   as de-emphasis) goes through as it stands, the rest as the route writes it
+        serialize = prompt_route.serialize
+        adapter = state.adapter
+
+        @wraps(serialize)
+        def keep_verbatim(prompt):
+            prefix, rest = adapter.split_verbatim(prompt)
+            if prefix is None:
+                return serialize(prompt)
+            return prefix + (serialize(rest) if rest.strip() else rest)
+
         entry = (family, family.text_route)
         _pending.append(entry)
         try:
             family.text_route = WEIGHTED
             prompt_route.encode_prompt = positive
+            prompt_route.serialize = keep_verbatim
             with hooked(session, clip):
                 result = original(p, clip, *args, **kwargs)
         finally:
+            prompt_route.serialize = serialize
             prompt_route.encode_prompt = encode_prompt
             family.text_route = entry[1]
             _pending.remove(entry)
