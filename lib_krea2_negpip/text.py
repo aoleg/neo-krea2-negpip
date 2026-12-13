@@ -52,10 +52,9 @@ from typing import Any
 
 import torch
 
-from modules.processing import logger
-
 from lib_krea2_negpip import NEGPIP_BIAS_KEY, NEGPIP_MASK_KEY, WeightConfig, host
 from lib_krea2_negpip.adapters import ModelAdapter
+from lib_krea2_negpip.host import logger
 from lib_krea2_negpip.prompts import segments
 
 ORIGINAL_ATTR = "_krea2_negpip_original_conditioning"

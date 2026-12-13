@@ -44,6 +44,24 @@ REFORGE: bool = not NEO and importlib.util.find_spec("modules_forge.prompt_route
 NAME = "Forge Neo" if NEO else "reForge" if REFORGE else "unknown"
 
 
+def __getattr__(name: str):
+    """`logger`, looked up on first use: Forge Neo's `modules.processing.logger` itself, and
+    on reForge, whose `modules.processing` has none, a `NegPiP` logger under the root
+    logger the webui configures."""
+    if name == "logger":
+        if NEO:
+            from modules.processing import logger
+        else:
+            import logging
+
+            logger = logging.getLogger("NegPiP")
+
+        globals()["logger"] = logger
+        return logger
+
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
 def parse_prompt_attention(line: str, emphasis_name: str) -> list:
     """`[[text, weight], ...]` the way the host parses prompt weights.
 

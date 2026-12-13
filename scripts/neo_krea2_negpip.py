@@ -38,14 +38,14 @@ from dataclasses import replace
 
 import gradio as gr
 
-from lib_krea2_negpip import MAX_GAIN, MAX_STRENGTH, WeightConfig
+from lib_krea2_negpip import MAX_GAIN, MAX_STRENGTH, WeightConfig, host
 from lib_krea2_negpip.adapters import detect
 from lib_krea2_negpip.dit import patch_dit, unpatch_dit
+from lib_krea2_negpip.host import logger
 from lib_krea2_negpip.prompts import current_emphasis_name, reset_prompt_cache, scan
 from lib_krea2_negpip.text import patch_text_encoder, unpatch_text_encoder
 
 from modules import scripts
-from modules.processing import logger
 
 #   Krea 2 is 28 single-stream blocks, MOSS-Image 42, MiniMax H3 50, Ideogram 4 34; the sliders run to the
 #   largest and `selected_blocks` clamps to the loaded model's real count, so the default
@@ -326,6 +326,13 @@ class NegPiP(scripts.Script):
 
         resolved = self._resolve(p, enable, value_strength, mean_reference, handle_deemphasis, handle_emphasis, emphasis_gain, handle_value_emphasis, single_pass, patch_refiners, block_start, block_end, block_stride)
 
+        if host.REFORGE:
+            #   reForge: nothing is patched persistently; the batch's state rides on `p`
+            #   and the hooks are installed per call (`lib_krea2_negpip/reforge/`)
+            from lib_krea2_negpip.reforge import route
+
+            route.set_state(p, None)
+
         if resolved is None:
             cls._teardown()
             #   a cond cached while NegPiP was on is the wrong shape for a run with it
@@ -361,6 +368,12 @@ class NegPiP(scripts.Script):
         if options["block_stride"] != 1:
             params[infotext_key("block stride")] = options["block_stride"]
 
+        if host.REFORGE:
+            route.install()
+            route.set_state(p, route.State(adapter, active, dit is not None, options if dit is not None else None))
+            p.extra_generation_params.update(params)
+            return
+
         if cls.active and cls.signature == signature:
             #   same model, same settings: keep the patches and the cached conditioning,
             #   so a multi-iteration run encodes the prompt once
@@ -388,5 +401,32 @@ class NegPiP(scripts.Script):
             logger.info(f"NegPiP: a weight above 1 with 'Handle emphasis in attention' on; {adapter.name} attention runs on PyTorch SDPA for this batch, which is slower than the optimised backend")
         logger.debug(f"NegPiP patched {hooked} attention modules on {adapter.name}")
 
+    def process(self, p, *args):
+        if host.REFORGE:
+            from lib_krea2_negpip.reforge import route
+
+            #   the safety net: a text route a missed teardown left switched goes back
+            #   before this generation encodes anything
+            route.restore_pending()
+
+    def process_before_every_sampling(self, p, *args, **kwargs):
+        if not host.REFORGE:
+            return
+
+        from lib_krea2_negpip.reforge import route
+        from lib_krea2_negpip.reforge.dit import hooked_unet
+
+        state = route.get_state(p)
+        if state is None or not state.rows:
+            return
+
+        objects = p.sd_model.forge_objects
+        objects.unet = hooked_unet(objects.unet, state.adapter, state.options)
+
     def postprocess(self, p, processed, *args):
+        if host.REFORGE:
+            from lib_krea2_negpip.reforge import route
+
+            route.set_state(p, None)
+
         NegPiP._teardown()
