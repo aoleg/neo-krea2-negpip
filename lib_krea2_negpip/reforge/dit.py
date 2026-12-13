@@ -99,7 +99,8 @@ def make_wrapper(adapter: Any, *, block_start: int, block_end: int, block_stride
         try:
             for site in sites:
                 _hook_attention(adapter, site, mean_reference)
-            return executor(*args, **kwargs)
+            with adapter.call_scope(dit):
+                return executor(*args, **kwargs)
         finally:
             for site in sites:
                 _hook_attention(adapter, site, remove=True)

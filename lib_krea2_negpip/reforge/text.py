@@ -54,6 +54,7 @@ from lib_krea2_negpip.text import _row, _tokenize_line
 
 _warned_hand_back = False
 _warned_aligned = False
+_warned_pinned = False
 
 
 class WeightedTokens(dict):
@@ -99,7 +100,7 @@ def _tokenize(session: Session, original, text: str) -> dict:
 
 def _with_rows(session: Session, conds: list, tokens: Any) -> list:
     """`conds` with the two rows in every entry's `model_conds`, as `CONDRegular`."""
-    global _warned_aligned
+    global _warned_aligned, _warned_pinned
 
     import comfy.conds
 
@@ -123,6 +124,17 @@ def _with_rows(session: Session, conds: list, tokens: Any) -> list:
             if len(tokens.tokens) - offset == seq:
                 factors = _row(tokens.factors[offset:], seq, 1.0)
                 biases = _row(tokens.biases[offset:], seq, 0.0)
+
+                #   a position the encoder overwrites (P-H3-Image's sink) carries no word any
+                #   more; a weight there would act on the replacement, so it is dropped, and
+                #   said once, since the infotext still records the weight
+                pinned = min(session.adapter.pinned_positions(), seq)
+                if pinned:
+                    if any(f != 1.0 or b != 0.0 for f, b in zip(factors[:pinned], biases[:pinned])) and not _warned_pinned:
+                        _warned_pinned = True
+                        logger.warning(session.adapter.pinned_reason)
+                    factors[:pinned] = [1.0] * pinned
+                    biases[:pinned] = [0.0] * pinned
                 if not counted:
                     #   a LoRA hook schedule encodes the line once per keyframe; it is one prompt
                     counted = True
@@ -166,7 +178,7 @@ def hooked(session: Session, clip: Any):
         #   the edit format whose text encoder does not see the references
         given = {key: value for key, value in kwargs.items() if not (key == "images" and isinstance(value, (list, tuple)) and len(value) == 0)}
 
-        if return_word_ids or given or not isinstance(text, str):
+        if return_word_ids or not session.adapter.inert_kwargs(given) or not isinstance(text, str):
             if not _warned_hand_back and isinstance(text, str) and any(w != 1.0 for _, w in segments(session.adapter, text, session.weighting.name)):
                 _warned_hand_back = True
                 logger.warning(f"NegPiP: {session.adapter.name} text with images or template options goes to ComfyUI's own tokenizer; the weights of that text are not applied")

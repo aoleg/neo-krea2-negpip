@@ -34,7 +34,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 import json
 import numbers
-from contextlib import contextmanager
+import sys
+from contextlib import contextmanager, nullcontext
 from functools import wraps
 from typing import Any, Callable
 
@@ -143,6 +144,10 @@ class ReforgeAdapter(ModelAdapter):
     def load_text_encoder(self):
         """ComfyUI's `encode_from_tokens` loads the encoder itself."""
 
+    def inert_kwargs(self, kwargs: dict) -> bool:
+        """Whether these `tokenize` keywords leave a text-only call as it is (`images=[]` aside)."""
+        return not kwargs
+
     def original_tokens(self, text: str) -> dict:
         """ComfyUI's own tokenisation of a line, exactly as reForge would encode it."""
         return self.clip.tokenize(text)
@@ -176,6 +181,25 @@ class ReforgeAdapter(ModelAdapter):
     def text_start(self, x: torch.Tensor, context: torch.Tensor, kwargs: dict) -> int | None:
         """Where the text starts in the joint sequence of this call, or `None` for head/tail."""
         return None
+
+    def call_scope(self, dit: Any):
+        """Anything the model needs installed for the length of one hooked call, beyond the sites."""
+        return nullcontext()
+
+
+class LerpEncode:
+    """An unclaimed weight as ComfyUI's own output lerp, passed as a token weight.
+
+    For encoders whose output is `(B, seq, dim)`: `ClipTokenWeightEncoder` moves each
+    weighted token's hidden state between the empty encoding and its own, as Forge Neo's
+    MOSS-Image and MiniMax H3 adapters do.  *Original* and *No norm* both mean it, *None*
+    and *Ignore* mean no weight.
+    """
+
+    def encode_conds(self, encode: Callable, tokens: list, multipliers: list[float], weighting: Any) -> list:
+        if weighting.name in ("None", "Ignore") or all(m == 1.0 for m in multipliers):
+            return encode(self.token_dict(tokens))
+        return encode(self.token_dict(tokens, multipliers))
 
 
 @contextmanager
@@ -374,7 +398,7 @@ def _values(dim: int) -> slice:
     return slice(2 * dim, 3 * dim)
 
 
-class MossAdapter(ReforgeAdapter):
+class MossAdapter(LerpEncode, ReforgeAdapter):
     """ComfyUI's MOSS-Image: `MOSSImageTokenizer` / `MOSSImageTEModel` and `MOSSImage`.
 
     Text: Qwen3.5-9B, last layer, `(B, seq, 4096)`, nothing stripped from the conditioning.
@@ -442,11 +466,6 @@ class MossAdapter(ReforgeAdapter):
             return text[:lead] + stripped, ""
 
         return text[:lead] + stripped[:end], rest
-
-    def encode_conds(self, encode: Callable, tokens: list, multipliers: list[float], weighting: Any) -> list:
-        if weighting.name in ("None", "Ignore") or all(m == 1.0 for m in multipliers):
-            return encode(self.token_dict(tokens))
-        return encode(self.token_dict(tokens, multipliers))
 
     # ----------------------------------------------------------------- DiT side -- #
 
@@ -549,7 +568,154 @@ class MossAdapter(ReforgeAdapter):
         """Nothing to force on reForge: every ComfyUI kernel takes a masked call to PyTorch attention."""
 
 
-ADAPTERS: tuple[type[ReforgeAdapter], ...] = (Krea2Adapter, MossAdapter)
+H3_PINNED_REASON = "NegPiP: the P-H3-Image text encoder replaces the first token of a MiniMax H3 prompt with its sink, so a weight on the prompt's first word cannot act; put the weighted word later in the prompt"
+
+_live_bias: list = []
+"""the bias of the H3 attention call in flight, innermost last (`H3Adapter.call_scope`)"""
+
+
+def _h3_values(attn: Any) -> slice:
+    """The value third of `qkv_proj`: `split(heads * head_dim)` hands `v` the last columns."""
+    inner = int(attn.heads) * int(attn.head_dim)
+    return slice(2 * inner, 3 * inner)
+
+
+def _h3_attention_problem(attn: Any, where: str) -> str | None:
+    if attn is None:
+        return f"{where} has no attn"
+    for name in ("qkv_proj", "heads", "head_dim"):
+        if getattr(attn, name, None) is None:
+            return f"{where}.attn has no {name}"
+    return None
+
+
+class H3Adapter(LerpEncode, ReforgeAdapter):
+    """ComfyUI's MiniMax H3 Image: `MiniMaxH3Tokenizer` (or P-H3-Image's), `MiniMaxH3ImageModel`.
+
+    Text: no chat template and nothing stripped: the prompt is tokenised as written
+    (`MiniMaxH3Tokenizer.add_text`), and the conditioning is the whole stream, `(B, seq, 5120)`.
+    Behind P-H3-Image's text encoder the connector replaces position 0 with a learned sink,
+    so that row stays neutral, as on Forge Neo.  An image-to-image or edit prompt is
+    tokenised after its pictures and is handed back (`tokenize` with images).
+
+    DiT: one item per call, the packed sequence `[text | references | target]` flat as
+    `(S, C)`, text first.  `Attention.forward(x, rope_freqs, transformer_options)` calls
+    `optimized_attention(..., mask=None)` itself, so the bias goes in through a swap of that
+    module-level name for the length of the hooked call (`call_scope`), which adds a mask
+    to the call of the attention whose rows are parked and passes every other call through
+    as it is, `preferred_attention` included.  The text refiner (`token_refiner`) gets the
+    call's `transformer_options` on reForge, so it needs nothing else.
+    """
+
+    name = "MiniMax H3"
+    family = "MiniMaxH3Image"
+    text_first = True
+    split_encode = False
+    strips = False
+    template = "{}"
+    pinned_reason = H3_PINNED_REASON
+
+    @property
+    def has_connector(self) -> bool:
+        clip = self.clip if self.clip is not None else getattr(getattr(self.model, "forge_objects", None), "clip", None)
+        model = getattr(clip, "cond_stage_model", None)
+        inner = getattr(model, getattr(model, "clip", ""), None)
+        return hasattr(getattr(inner, "transformer", None), "text_connector")
+
+    def pinned_positions(self) -> int:
+        return 1 if self.has_connector else 0
+
+    def engine_problem(self) -> str | None:
+        problem = super().engine_problem()
+        if problem is not None:
+            return problem
+        tokenizer = self.model.forge_objects.clip.tokenizer
+        if not callable(getattr(type(tokenizer), "_vision_entry", None)):
+            return "the tokenizer is not ComfyUI's MiniMaxH3Tokenizer"
+        return None
+
+    def inert_kwargs(self, kwargs: dict) -> bool:
+        """`picture_label` and an empty `minimax_ref_items` do nothing without pictures."""
+        return all(key in ("picture_label", "minimax_ref_items") and (key == "picture_label" or not value) for key, value in kwargs.items())
+
+    # ----------------------------------------------------------------- DiT side -- #
+
+    def dit_problem(self, dit: Any) -> str | None:
+        blocks = getattr(dit, "blocks", None)
+        if not blocks:
+            return "the DiT has no blocks"
+        for i, block in enumerate(blocks):
+            problem = _h3_attention_problem(getattr(block, "attn", None), f"blocks[{i}]")
+            if problem is not None:
+                return problem
+
+        refiners = getattr(getattr(dit, "token_refiner", None), "blocks", None)
+        if refiners is None:
+            return "the DiT has no token_refiner.blocks"
+        for i, block in enumerate(refiners):
+            problem = _h3_attention_problem(getattr(block, "attn", None), f"token_refiner.blocks[{i}]")
+            if problem is not None:
+                return problem
+
+        module = sys.modules.get(type(dit).__module__)
+        if not callable(getattr(module, "optimized_attention", None)):
+            return "the DiT's module has no optimized_attention"
+        return None
+
+    def block_sites(self, dit: Any) -> list[AttentionSite]:
+        return [AttentionSite(module=block.attn, value=block.attn.qkv_proj, value_slice=_h3_values(block.attn), role=ROLE_BLOCK) for block in getattr(dit, "blocks", None) or []]
+
+    def refiner_sites(self, dit: Any) -> list[AttentionSite]:
+        blocks = getattr(getattr(dit, "token_refiner", None), "blocks", None) or []
+        return [AttentionSite(module=block.attn, value=block.attn.qkv_proj, value_slice=_h3_values(block.attn), role=ROLE_REFINER) for block in blocks]
+
+    def wrap_attention(self, site: AttentionSite, original: Callable) -> Callable:
+        """`Attention.forward` with the rows parked and the bias where the swap reads it."""
+        sig = CallSignature(original)
+
+        @wraps(original)
+        def negpip_forward(*args, **kwargs):
+            transformer_options = sig.get(args, kwargs, "transformer_options", {})
+
+            with active(site, transformer_options) as bias:
+                _live_bias.append(bias)
+                try:
+                    return original(*args, **kwargs)
+                finally:
+                    _live_bias.pop()
+
+        return negpip_forward
+
+    @contextmanager
+    def call_scope(self, dit: Any):
+        """`optimized_attention` of the DiT's module, with the parked bias as the mask."""
+        module = sys.modules.get(type(dit).__module__)
+        original = getattr(module, "optimized_attention", None)
+        if original is None or getattr(original, "_negpip", False):
+            yield
+            return
+
+        @wraps(original)
+        def negpip_attention(q, k, v, heads, *args, mask=None, **kwargs):
+            bias = _live_bias[-1] if _live_bias else None
+            if bias is not None and mask is None:
+                qt = q.peek() if hasattr(q, "peek") else q
+                kt = k.peek() if hasattr(k, "peek") else k
+                mask = attention_bias(int(qt.shape[0]), int(kt.shape[-2]), bias, True, like=qt)
+            return original(q, k, v, heads, *args, mask=mask, **kwargs)
+
+        negpip_attention._negpip = True
+        module.optimized_attention = negpip_attention
+        try:
+            yield
+        finally:
+            module.optimized_attention = original
+
+    def force_pytorch_attention(self, dit: Any, enable: bool):
+        """Nothing to force on reForge: every ComfyUI kernel takes a masked call to PyTorch attention."""
+
+
+ADAPTERS: tuple[type[ReforgeAdapter], ...] = (Krea2Adapter, MossAdapter, H3Adapter)
 
 
 def detect(model: Any) -> ReforgeAdapter | None:
@@ -559,4 +725,4 @@ def detect(model: Any) -> ReforgeAdapter | None:
     return None
 
 
-__all__ = ["ADAPTERS", "Krea2Adapter", "MossAdapter", "ReforgeAdapter", "detect", "family_name", "is_krea2_dit"]
+__all__ = ["ADAPTERS", "H3Adapter", "Krea2Adapter", "LerpEncode", "MossAdapter", "ReforgeAdapter", "detect", "family_name", "is_krea2_dit"]
