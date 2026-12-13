@@ -48,20 +48,20 @@ from typing import Any
 
 import torch
 
-from backend.sampling import condition, sampling_function
-
 from lib_krea2_negpip import (
     NEGPIP_BIAS_KEY,
     NEGPIP_BIAS_OPTION_KEY,
     NEGPIP_MASK_KEY,
     NEGPIP_OPTION_KEY,
     NEGPIP_ROLE_ATTR,
+    NEGPIP_TEXT_START_KEY,
     ROLE_BLOCK,
     ROLE_REFINER,
 )
 from lib_krea2_negpip.adapters import AttentionSite, ModelAdapter
 
 ACTIVE_ATTR = "_krea2_negpip_active_mask"
+TEXT_START_ATTR = "_krea2_negpip_text_start"
 REFERENCE_ATTR = "_krea2_negpip_mean_reference"
 ORIGINAL_FORWARD = "_krea2_negpip_original_forward"
 VALUE_HOOK = "_krea2_negpip_value_hook"
@@ -141,8 +141,15 @@ def _align_batch(row: torch.Tensor, batch: int) -> torch.Tensor | None:
     return row.repeat(batch // row.shape[0], *([1] * (row.ndim - 1)))
 
 
-def _text_span(length: int, total: int, text_first: bool) -> slice:
-    """The `length` text positions of a joint sequence `total` long."""
+def _text_span(length: int, total: int, text_first: bool, start: int | None = None) -> slice:
+    """The `length` text positions of a joint sequence `total` long.
+
+    At the head or the tail by `text_first`, or from `start` when the model says where the
+    text sits (reForge's MOSS-Image puts reference tokens after it).
+    """
+    if start is not None:
+        start = max(0, min(int(start), total - length))
+        return slice(start, start + length)
     return slice(0, length) if text_first else slice(total - length, total)
 
 
@@ -167,7 +174,7 @@ def _mean_value(text: torch.Tensor, m: torch.Tensor, amount: float) -> torch.Ten
     return (mean * amount).to(text.dtype)
 
 
-def _apply_value_flip(v: torch.Tensor, mask: torch.Tensor, reference: float = 0.0, text_first: bool = True) -> torch.Tensor:
+def _apply_value_flip(v: torch.Tensor, mask: torch.Tensor, reference: float = 0.0, text_first: bool = True, start: int | None = None) -> torch.Tensor:
     """Scale the flagged tokens' value vectors, about `reference` x the prompt's mean.
 
     `reference = 0.0` is NegPiP as written — `v -> m*v`, a reflection about the origin.
@@ -198,7 +205,7 @@ def _apply_value_flip(v: torch.Tensor, mask: torch.Tensor, reference: float = 0.
     if m is None:
         return v
 
-    span = _text_span(length, int(v.shape[1]), text_first)
+    span = _text_span(length, int(v.shape[1]), text_first, start)
 
     if reference > 0.0:
         #   v' = r + m*(v - r) = m*v + r*(1 - m); `r` has to be read before the write
@@ -210,7 +217,7 @@ def _apply_value_flip(v: torch.Tensor, mask: torch.Tensor, reference: float = 0.
     return v
 
 
-def attention_bias(batch: int, keys: int, bias: torch.Tensor, text_first: bool, like: torch.Tensor, within: int | None = None) -> torch.Tensor | None:
+def attention_bias(batch: int, keys: int, bias: torch.Tensor, text_first: bool, like: torch.Tensor, within: int | None = None, start: int | None = None) -> torch.Tensor | None:
     """`(B, 1, keys)` additive logit bias over a module's whole key axis, or `None`.
 
     The row only covers the text tokens; the main blocks attend over the joint sequence,
@@ -237,7 +244,7 @@ def attention_bias(batch: int, keys: int, bias: torch.Tensor, text_first: bool, 
         return None
 
     out = like.new_zeros((batch, 1, keys))
-    out[:, 0, _text_span(length, total, text_first)] = row[:, :, 0]
+    out[:, 0, _text_span(length, total, text_first, start)] = row[:, :, 0]
     return out
 
 
@@ -252,10 +259,12 @@ def active(site: AttentionSite, transformer_options: Any):
     options = transformer_options if isinstance(transformer_options, dict) else {}
 
     setattr(site.module, ACTIVE_ATTR, options.get(NEGPIP_OPTION_KEY, None))
+    setattr(site.module, TEXT_START_ATTR, options.get(NEGPIP_TEXT_START_KEY, None))
     try:
         yield options.get(NEGPIP_BIAS_OPTION_KEY, None)
     finally:
         setattr(site.module, ACTIVE_ATTR, None)
+        setattr(site.module, TEXT_START_ATTR, None)
 
 
 def _restore_forward(obj: Any, original: Any):
@@ -296,7 +305,7 @@ def scale_values(site: AttentionSite, out: Any, text_first: bool):
         #   `unsqueeze` is a view too, so the write still lands in `out`
         values = values.unsqueeze(0)
 
-    _apply_value_flip(values, mask, reference, text_first)
+    _apply_value_flip(values, mask, reference, text_first, getattr(module, TEXT_START_ATTR, None))
 
 
 def _hook_value(adapter: ModelAdapter, site: AttentionSite, remove: bool):
@@ -343,7 +352,7 @@ def _hook_attention(adapter: ModelAdapter, site: AttentionSite, mean_reference: 
 
         _hook_value(adapter, site, True)
 
-        for name in (NEGPIP_ROLE_ATTR, ACTIVE_ATTR, REFERENCE_ATTR):
+        for name in (NEGPIP_ROLE_ATTR, ACTIVE_ATTR, REFERENCE_ATTR, TEXT_START_ATTR):
             if hasattr(module, name):
                 delattr(module, name)
         return
@@ -432,6 +441,8 @@ def _hook_compile_conditions():
     it; the wrapper is a straight pass-through for every other shape, and re-installs
     itself if another extension's own hook has since replaced it.
     """
+    from backend.sampling import condition, sampling_function
+
     if getattr(condition.compile_conditions, "_negpip", False):
         return
 

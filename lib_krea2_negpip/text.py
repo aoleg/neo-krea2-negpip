@@ -52,12 +52,9 @@ from typing import Any
 
 import torch
 
-from backend.args import dynamic_args
-from backend.text_processing import emphasis
 from modules.processing import logger
-from modules.shared import opts
 
-from lib_krea2_negpip import NEGPIP_BIAS_KEY, NEGPIP_MASK_KEY, WeightConfig
+from lib_krea2_negpip import NEGPIP_BIAS_KEY, NEGPIP_MASK_KEY, WeightConfig, host
 from lib_krea2_negpip.adapters import ModelAdapter
 from lib_krea2_negpip.prompts import segments
 
@@ -236,8 +233,8 @@ def _tokenize_single(adapter: ModelAdapter, parsed: list[tuple[str, float]], con
     `_tokenize_joined` — a real tested encoder rather than a guess.
     """
     clean = "".join(text for text, _ in parsed)
-    stripped = clean.strip()
-    lead = len(clean) - len(clean.lstrip())
+    stripped = clean.strip() if adapter.strips else clean
+    lead = len(clean) - len(clean.lstrip()) if adapter.strips else 0
 
     prefix, _, _ = adapter.template.partition("{}")
     tokens = adapter.templated_ids([clean])[0]
@@ -298,7 +295,7 @@ def _tokenize_joined(adapter: ModelAdapter, parsed: list[tuple[str, float]], con
         return None
 
     texts = [text for text, _ in parsed]
-    if texts:
+    if texts and adapter.strips:
         texts[0] = texts[0].lstrip()
         texts[-1] = texts[-1].rstrip()
 
@@ -395,7 +392,7 @@ def _row(values: list[float], seq: int, default: float) -> list[float]:
     return row + [default] * (seq - len(row))
 
 
-def _encode_line(adapter: ModelAdapter, line: str, config: WeightConfig, weighting: emphasis.Emphasis) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, int]:
+def _encode_line(adapter: ModelAdapter, line: str, config: WeightConfig, weighting: Any) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, int]:
     """One prompt line -> `(conditioning, value factors, logit biases, claimed tokens)`."""
     tokens, multipliers, factors, biases = _tokenize_line(adapter, line, config, weighting.name)
 
@@ -474,6 +471,8 @@ def patch_text_encoder(adapter: ModelAdapter, config: WeightConfig):
     config with neither lever returns the bare list, the shape the engine itself returns:
     that is the batch where only emphasis is needed.
     """
+    from backend.args import dynamic_args
+
     model: Any = adapter.model
 
     if getattr(model, ORIGINAL_ATTR, None) is not None:
@@ -501,8 +500,8 @@ def patch_text_encoder(adapter: ModelAdapter, config: WeightConfig):
 
         #   neither engine reads the setting any more; it is read here, as the engines did
         #   before, and recorded under the name Forge records it
-        weighting = emphasis.get_current_option(opts.emphasis)()
-        if any(emphasis.uses_emphasis(line) for line in prompt):
+        weighting = host.emphasis_option()
+        if any(host.uses_emphasis(line) for line in prompt):
             dynamic_args.last_extra_generation_params["Emphasis"] = weighting.name
 
         conds: list[torch.Tensor] = []

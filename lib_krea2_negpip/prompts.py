@@ -5,10 +5,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from modules.processing import StableDiffusionProcessing
 
-from backend.text_processing import emphasis, parsing
-from modules.shared import opts
-
-from lib_krea2_negpip import WeightConfig
+from lib_krea2_negpip import WeightConfig, host
 from lib_krea2_negpip.adapters import ModelAdapter
 
 #   `parse_prompt_attention` marks a BREAK with the sentinel weight -1.  It is not a
@@ -20,7 +17,7 @@ PROMPT_FIELDS = ("prompts", "negative_prompts", "hr_prompts", "hr_negative_promp
 
 def current_emphasis_name() -> str:
     """The emphasis mode `text.py` will parse with on the next encode."""
-    return emphasis.get_current_option(opts.emphasis).name
+    return host.emphasis_name()
 
 
 def weighted_segments(line: str, emphasis_name: str) -> list[tuple[str, float]]:
@@ -32,7 +29,7 @@ def weighted_segments(line: str, emphasis_name: str) -> list[tuple[str, float]]:
     literal word, so the sentinel goes back in as a spaced word.
     """
     segments = []
-    for text, weight in parsing.parse_prompt_attention(line, emphasis_name):
+    for text, weight in host.parse_prompt_attention(line, emphasis_name):
         if text.strip() in SENTINELS:
             segments.append((f" {text.strip()} ", 1.0))
         else:

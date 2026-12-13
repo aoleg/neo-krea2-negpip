@@ -35,9 +35,6 @@ from typing import Any, Callable
 
 import torch
 
-from backend import memory_management
-from backend.text_processing import emphasis
-
 
 @dataclass(frozen=True)
 class AttentionSite:
@@ -82,6 +79,9 @@ class ModelAdapter:
     template: str = ""
     """the chat template the prompt is formatted into, with one `{}` placeholder"""
 
+    strips: bool = True
+    """whether the engine strips the prompt before templating it (ComfyUI's Krea 2 tokenizer does not)"""
+
     tokenizer_kwargs: dict = {}
     """passed to every call of the Hugging Face tokenizer, so the ids match the engine's own"""
 
@@ -112,6 +112,8 @@ class ModelAdapter:
 
     def load_text_encoder(self):
         """Put the text encoder on the GPU the way the engine's own encode would."""
+        from backend import memory_management
+
         memory_management.load_model_gpu(self.model.forge_objects.clip.patcher)
 
     def split_verbatim(self, line: str) -> tuple[str | None, str]:
@@ -133,8 +135,8 @@ class ModelAdapter:
         return None
 
     def templated_ids(self, texts: list[str]) -> list[list[int]]:
-        """Each text stripped and wrapped in the whole chat template, one token list per text."""
-        ids = self.hf_tokenizer([self.template.format(text.strip()) for text in texts], **self.tokenizer_kwargs)["input_ids"]
+        """Each text stripped (where the engine strips) and wrapped in the whole chat template, one token list per text."""
+        ids = self.hf_tokenizer([self.template.format(text.strip() if self.strips else text) for text in texts], **self.tokenizer_kwargs)["input_ids"]
         if self.max_length is not None:
             ids = [stream[: self.max_length] for stream in ids]
         return ids
@@ -175,7 +177,7 @@ class ModelAdapter:
         """`[start, end)` of the prompt fragment inside one templated segment (split encode only)."""
         return 0, len(segment)
 
-    def encode(self, line: str, tokens: list, multipliers: list[float], weighting: emphasis.Emphasis) -> torch.Tensor:
+    def encode(self, line: str, tokens: list, multipliers: list[float], weighting: Any) -> torch.Tensor:
         """One token stream -> the conditioning, token axis first, template *not* stripped.
 
         `multipliers` are the emphasis multipliers of the weights this extension did not
@@ -240,7 +242,21 @@ class ModelAdapter:
 
 
 def detect(model: Any) -> ModelAdapter | None:
-    """The adapter for the loaded diffusion engine, or `None` for a model nobody handles."""
+    """The adapter for the loaded diffusion engine, or `None` for a model nobody handles.
+
+    Forge Neo's adapters import Neo's `backend` and are never imported on reForge, whose
+    adapters (`lib_krea2_negpip/reforge/`) read ComfyUI's models instead.
+    """
+    from lib_krea2_negpip import host
+
+    if not host.NEO:
+        if not host.REFORGE:
+            return None
+
+        from lib_krea2_negpip.reforge.adapters import detect as detect_reforge
+
+        return detect_reforge(model)
+
     from lib_krea2_negpip.h3 import H3Adapter
     from lib_krea2_negpip.ideogram import IdeogramAdapter
     from lib_krea2_negpip.krea2 import Krea2Adapter

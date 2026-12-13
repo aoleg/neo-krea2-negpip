@@ -29,6 +29,11 @@ NEGPIP_BIAS_KEY = "c_negpip_bias"
 NEGPIP_OPTION_KEY = "krea2_negpip_mask"
 NEGPIP_BIAS_OPTION_KEY = "krea2_negpip_bias"
 
+#   where the text starts in the joint sequence, for a model whose text is neither the head
+#   nor the tail of it (reForge's MOSS-Image: `[image, text, references]`); absent on Forge
+#   Neo, where `text_first` alone places it
+NEGPIP_TEXT_START_KEY = "krea2_negpip_text_start"
+
 #   marks the modules that are allowed to flip values
 NEGPIP_ROLE_ATTR = "_krea2_negpip_role"
 
@@ -120,6 +125,7 @@ __all__ = [
     "NEGPIP_BIAS_OPTION_KEY",
     "NEGPIP_MASK_KEY",
     "NEGPIP_OPTION_KEY",
+    "NEGPIP_TEXT_START_KEY",
     "NEGPIP_ROLE_ATTR",
     "ROLE_BLOCK",
     "ROLE_REFINER",
