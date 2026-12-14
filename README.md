@@ -16,6 +16,8 @@ It works in either field:
 - `(aqua hair:-1.0)` in the **negative** prompt *enforces* it instead — a double negative
 
 > [!NOTE]
+> Also runs on reForge; see [reForge](#reforge).
+>
 > **Krea 2, MOSS-Image, MiniMax H3 and Ideogram 4 only.** For SD1, SDXL and Anima use [sd-forge-negpip](https://github.com/Haoming02/sd-forge-negpip). The two can be installed side by side; each stands down for models it does not handle. MOSS-Image works on Forge Neo's own support (since 2026-10-21) and on the older [moss-image-forge-neo](https://github.com/eduardoabreu81/moss-image-forge-neo) extension (0.1.x) alike; whichever loaded the model is detected. See [MOSS-Image](#moss-image) for what differs there. MiniMax H3 comes through the [pruna-P-H3-Image-forge-neo](https://github.com/aoleg/pruna-P-H3-Image-forge-neo) extension, with either text encoder it accepts; see [MiniMax H3](#minimax-h3). Ideogram 4 and Ideogram 4.6 dev come through the [forge-neo-ideogram](https://github.com/aoleg/forge-neo-ideogram) extension; see [Ideogram 4](#ideogram-4).
 
 ## Install
@@ -278,6 +280,17 @@ Tested on Ideogram 4.6 dev (`ideogram_4.6_int8_convrot`), 1024×1024, 12 steps, 
 - `red theme, (blue theme:2.0)` turns the walls and the rug blue on the value lever, where `red theme, blue theme` leaves blue to the cushions. **Handle emphasis in attention** at gain `1.0` goes further and also pushes the picture towards an illustration, so it is the stronger and less predictable lever here, as on Krea 2. `(blue theme:0.5)` takes the blue out.
 
 No Ideogram 4 (base model) images have been made with this extension yet.
+
+## reForge
+
+The extension also runs on [reForge](https://github.com/Panchovix/stable-diffusion-webui-reForge) with its native ComfyUI backend, for **Krea 2**, **MOSS-Image**, **MiniMax H3 Image** (MiniMax-H3-Image and P-H3-Image; not the MiniMax H3 video models) and **Ideogram 4** (4 and 4.6). Install it the same way, into reForge's `extensions` directory. The panel, the settings and the infotext are the same as on Forge Neo, and no extra extension is needed: reForge supports these models itself.
+
+What differs on reForge:
+
+- **The text route.** reForge sends these models' prompts to the encoder as literal text. While the extension is on and a batch has a weight in it, the model is switched to reForge's weighted route for that batch and put back right after the prompts are encoded, also when the generation fails or is interrupted, and again at the start of the next one as a safety net. The infotext shows `Text route: weighted` for such a batch.
+- **Ordinary weights.** A weight the extension does not take gets Settings → *Emphasis* on Krea 2, as on Forge Neo; on MOSS-Image, MiniMax H3 Image and Ideogram 4 it gets ComfyUI's weighting, as on Forge Neo.
+- **Prompts encoded with pictures.** A prompt that reForge encodes together with pictures (MOSS-Image edit references, MiniMax H3 Image edits) goes to ComfyUI's own tokenizer, and its weights are read as text, with one console warning. Ideogram 4.6's reference images do not pass through the text encoder and are covered.
+- **Speed options.** A batch the extension hooks samples eager under `torch.compile`, and its hooked model calls run outside `--fast diffusion_graphs` CUDA graphs. Batches without weights keep both.
 
 ## If nothing seems to happen
 
