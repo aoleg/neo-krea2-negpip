@@ -44,6 +44,47 @@ REFORGE: bool = not NEO and importlib.util.find_spec("modules_forge.prompt_route
 NAME = "Forge Neo" if NEO else "reForge" if REFORGE else "unknown"
 
 
+def _reforge_logger():
+    """A `NegPiP` logger set up the way Forge Neo sets up its `processing` logger.
+
+    reForge configures the root logger only when `--loglevel` (or `SD_WEBUI_LOG_LEVEL`)
+    is given; otherwise an INFO line such as `NegPiP Enable (Positive: 1)` would be
+    dropped.  So the logger has its own handler, prints the message alone, does not
+    propagate, and runs at `--loglevel` or INFO, as on Forge Neo.  The handler goes
+    through reForge's tqdm-aware handler when there is one, so a line does not break a
+    progress bar.
+    """
+    import logging
+    import os
+
+    logger = logging.getLogger("NegPiP")
+    if logger.handlers:
+        return logger
+
+    handler = logging.StreamHandler()
+    handler.setFormatter(logging.Formatter("%(message)s"))
+    try:
+        from modules.logging_config import TqdmLoggingHandler
+    except ImportError:
+        TqdmLoggingHandler = None
+    if TqdmLoggingHandler is not None:
+        handler = TqdmLoggingHandler(handler)
+        handler.setFormatter(logging.Formatter("%(message)s"))
+
+    try:
+        from modules.shared import cmd_opts
+
+        level = getattr(cmd_opts, "loglevel", None)
+    except ImportError:
+        level = None
+    level = level or os.environ.get("SD_WEBUI_LOG_LEVEL") or "INFO"
+
+    logger.addHandler(handler)
+    logger.propagate = False
+    logger.setLevel(getattr(logging, str(level).upper(), None) or logging.INFO)
+    return logger
+
+
 def __getattr__(name: str):
     """`logger`, looked up on first use: Forge Neo's `modules.processing.logger` itself, and
     on reForge, whose `modules.processing` has none, a `NegPiP` logger under the root
@@ -52,9 +93,7 @@ def __getattr__(name: str):
         if NEO:
             from modules.processing import logger
         else:
-            import logging
-
-            logger = logging.getLogger("NegPiP")
+            logger = _reforge_logger()
 
         globals()["logger"] = logger
         return logger
