@@ -715,7 +715,149 @@ class H3Adapter(LerpEncode, ReforgeAdapter):
         """Nothing to force on reForge: every ComfyUI kernel takes a masked call to PyTorch attention."""
 
 
-ADAPTERS: tuple[type[ReforgeAdapter], ...] = (Krea2Adapter, MossAdapter, H3Adapter)
+IDEOGRAM_TEMPLATE = "<|im_start|>user\n{}<|im_end|>\n<|im_start|>assistant\n"
+
+#   the 4.6 DiT drops the assistant's header with references (`ASSISTANT_PROMPT_TOKENS`)
+IDEOGRAM_ASSISTANT_TOKENS = 3
+
+
+class IdeogramAdapter(ReforgeAdapter):
+    """ComfyUI's Ideogram 4 and 4.6: `Ideogram4Tokenizer` (or the Qwen3-VL one) and `Ideogram4Transformer2DModel`.
+
+    Text: Qwen3-VL 8B reads the prompt as one user turn of the chat template, not stripped,
+    and thirteen tapped layers are laid side by side per token, `(B, seq, 53248)`.  Nothing
+    is cut from the conditioning, so the rows cover the whole turn and the template tokens
+    stay neutral.  A line that already starts with `<|im_start|>`, and the JSON object a
+    structured caption is, are data, as on Forge Neo and with MOSS-Image.  An unclaimed
+    weight is the lerp towards the empty (pad) encoding, per token across all thirteen
+    layers, as Forge Neo's Ideogram adapter does: ComfyUI's own `encode_token_weights` would
+    index the layer axis with the token index on this output.
+
+    DiT: single-stream over `[text | references | image]`, text first, 34 `layers`, no text
+    refiner.  `Ideogram4Attention.forward(x, attn_mask, freqs_cis, transformer_options)` takes
+    the mask as an argument (`None` unless the prompt was padded), so the bias goes in there.
+    With references (4.6) the DiT drops the assistant's header, the last three context rows,
+    and `rows_for_call` cuts the rows the same way.
+    """
+
+    name = "Ideogram 4"
+    family = "Ideogram4"
+    families = ("Ideogram4", "Ideogram46")
+    text_first = True
+    split_encode = False
+    strips = False
+    template = IDEOGRAM_TEMPLATE
+
+    @classmethod
+    def matches(cls, model: Any) -> bool:
+        return family_name(model) in cls.families
+
+    def bind(self, clip):
+        super().bind(clip)
+        if clip is not None:
+            template = getattr(clip.tokenizer, "llama_template", None)
+            self.template = template if isinstance(template, str) and template.count("{}") == 1 else IDEOGRAM_TEMPLATE
+
+    def engine_problem(self) -> str | None:
+        problem = super().engine_problem()
+        if problem is not None:
+            return problem
+        template = getattr(self.model.forge_objects.clip.tokenizer, "llama_template", None)
+        if not isinstance(template, str) or template.count("{}") != 1:
+            return "the Ideogram 4 tokenizer has no llama_template"
+        return None
+
+    unescape = MossAdapter.unescape
+
+    def split_verbatim(self, line: str) -> tuple[str | None, str]:
+        """As MOSS-Image's, except that the tokenizer does not strip before it looks for chat markup."""
+        text = self.unescape(line)
+        if text.startswith(IM_START):
+            return text, ""
+        if text.strip().startswith(IM_START):
+            return None, text
+        return MossAdapter.split_verbatim(self, line)
+
+    def encode_conds(self, encode: Callable, tokens: list, multipliers: list[float], weighting: Any) -> list:
+        conds = encode(self.token_dict(tokens))
+        if weighting.name in ("None", "Ignore") or all(m == 1.0 for m in multipliers):
+            return conds
+
+        import comfy.sd1_clip
+
+        empty = comfy.sd1_clip.gen_empty_tokens(self.clip_model.special_tokens, len(tokens))
+        blank = encode(self.token_dict(empty))[0][0]
+        z = conds[0][0]
+        if not (torch.is_tensor(z) and torch.is_tensor(blank) and z.shape == blank.shape and z.shape[1] == len(multipliers)):
+            logger.warning("NegPiP: the Ideogram 4 empty encoding does not line up with the prompt; leaving the unclaimed weights out")
+            return conds
+
+        weight = torch.tensor(multipliers, dtype=z.dtype, device=z.device).reshape(1, -1, 1)
+        return [[blank.to(z) + (z - blank.to(z)) * weight, conds[0][1]], *conds[1:]]
+
+    # ----------------------------------------------------------------- DiT side -- #
+
+    def dit_problem(self, dit: Any) -> str | None:
+        layers = getattr(dit, "layers", None)
+        if not layers:
+            return "the DiT has no layers"
+        for i, layer in enumerate(layers):
+            attention = getattr(layer, "attention", None)
+            if attention is None:
+                return f"layers[{i}] has no attention"
+            for name in ("qkv", "hidden_size"):
+                if getattr(attention, name, None) is None:
+                    return f"layers[{i}].attention has no {name}"
+        return None
+
+    def block_sites(self, dit: Any) -> list[AttentionSite]:
+        sites = []
+        for layer in getattr(dit, "layers", None) or []:
+            attention = layer.attention
+            sites.append(AttentionSite(module=attention, value=attention.qkv, value_slice=_values(int(attention.hidden_size)), role=ROLE_BLOCK))
+        return sites
+
+    def refiner_sites(self, dit: Any) -> list[AttentionSite]:
+        return []
+
+    def rows_for_call(self, dit: Any, context: Any, kwargs: dict, row: torch.Tensor) -> torch.Tensor:
+        """The rows cut where `Ideogram4Transformer2DModel._forward` cuts the context."""
+        tokens = int(getattr(sys.modules.get(type(dit).__module__), "ASSISTANT_PROMPT_TOKENS", IDEOGRAM_ASSISTANT_TOKENS))
+        if not torch.is_tensor(context) or context.ndim < 2 or not 0 < tokens < int(context.shape[1]):
+            return row
+        if int(row.shape[1]) != int(context.shape[1]):
+            return row
+        if not kwargs.get("ref_latents") or getattr(dit, "ref_latent_proj", None) is None:
+            return row
+        return row[:, :-tokens]
+
+    def wrap_attention(self, site: AttentionSite, original: Callable) -> Callable:
+        """`Ideogram4Attention.forward` with the bias as `attn_mask`, or added to the padding mask."""
+        sig = CallSignature(original)
+
+        @wraps(original)
+        def negpip_forward(*args, **kwargs):
+            transformer_options = sig.get(args, kwargs, "transformer_options", {})
+
+            with active(site, transformer_options) as bias:
+                if bias is not None:
+                    x = sig.get(args, kwargs, "x")
+                    mask = sig.get(args, kwargs, "attn_mask")
+                    if torch.is_tensor(x):
+                        extra = attention_bias(int(x.shape[0]), int(x.shape[1]), bias, True, like=x)
+                        if extra is not None:
+                            extra = extra.unsqueeze(1)  # (B, 1, 1, keys)
+                            args, kwargs = sig.replace(args, kwargs, "attn_mask", extra if mask is None else mask + extra.to(mask))
+
+                return original(*args, **kwargs)
+
+        return negpip_forward
+
+    def force_pytorch_attention(self, dit: Any, enable: bool):
+        """Nothing to force on reForge: every ComfyUI kernel takes a masked call to PyTorch attention."""
+
+
+ADAPTERS: tuple[type[ReforgeAdapter], ...] = (Krea2Adapter, MossAdapter, H3Adapter, IdeogramAdapter)
 
 
 def detect(model: Any) -> ReforgeAdapter | None:
@@ -725,4 +867,4 @@ def detect(model: Any) -> ReforgeAdapter | None:
     return None
 
 
-__all__ = ["ADAPTERS", "H3Adapter", "Krea2Adapter", "LerpEncode", "MossAdapter", "ReforgeAdapter", "detect", "family_name", "is_krea2_dit"]
+__all__ = ["ADAPTERS", "H3Adapter", "IdeogramAdapter", "Krea2Adapter", "LerpEncode", "MossAdapter", "ReforgeAdapter", "detect", "family_name", "is_krea2_dit"]
