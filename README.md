@@ -283,13 +283,14 @@ No Ideogram 4 (base model) images have been made with this extension yet.
 
 ## reForge
 
-The extension also runs on [reForge](https://github.com/Panchovix/stable-diffusion-webui-reForge) with its native ComfyUI backend, for **Krea 2**, **MOSS-Image**, **MiniMax H3 Image** (MiniMax-H3-Image and P-H3-Image; not the MiniMax H3 video models) and **Ideogram 4** (4 and 4.6). Install it the same way, into reForge's `extensions` directory. The panel, the settings and the infotext are the same as on Forge Neo, and no extra extension is needed: reForge supports these models itself.
+The extension also runs on [reForge](https://github.com/Panchovix/stable-diffusion-webui-reForge) with its native ComfyUI backend, for **Krea 2**, **MOSS-Image**, **MiniMax H3 Image** (MiniMax-H3-Image; not the MiniMax H3 video models) and **Ideogram 4** (4 and 4.6). Install it the same way, into reForge's `extensions` directory. The panel, the settings and the infotext are the same as on Forge Neo, and no extra extension is needed: reForge supports these models itself.
 
 What differs on reForge:
 
 - **The text route.** reForge sends these models' prompts to the encoder as literal text. While the extension is on and a batch has a weight in it, the model is switched to reForge's weighted route for that batch and put back right after the prompts are encoded, also when the generation fails or is interrupted, and again at the start of the next one as a safety net. The infotext shows `Text route: weighted` for such a batch.
 - **Ordinary weights.** A weight the extension does not take gets Settings → *Emphasis* on Krea 2, as on Forge Neo; on MOSS-Image, MiniMax H3 Image and Ideogram 4 it gets ComfyUI's weighting, as on Forge Neo.
 - **Prompts encoded with pictures.** A prompt that reForge encodes together with pictures (MOSS-Image edit references, MiniMax H3 Image edits) goes to ComfyUI's own tokenizer, and its weights are read as text, with one console warning. Ideogram 4.6's reference images do not pass through the text encoder and are covered.
+- **P-H3-Image.** reForge currently loads the P-H3-Image checkpoint as the MiniMax H3 video model, with the 32B text encoder in place of its own, so NegPiP stands down there. Once reForge loads it as MiniMax H3 Image with its own text encoder, NegPiP takes it like MiniMax-H3-Image, keeping the prompt's first token neutral as on Forge Neo.
 - **Speed options.** A batch the extension hooks samples eager under `torch.compile`, and its hooked model calls run outside `--fast diffusion_graphs` CUDA graphs. Batches without weights keep both.
 
 ## If nothing seems to happen
